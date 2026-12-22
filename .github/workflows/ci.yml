@@ -39,6 +39,12 @@ jobs:
       - name: Build (Rust release)
         run: cargo build --release
 
+      - name: Copy softcam.dll next to icam.exe
+        shell: pwsh
+        run: |
+          Copy-Item build/Release/softcam.dll target/release/softcam.dll -Force
+          Copy-Item build/Release/softcam-installer.exe target/release/softcam-installer.exe -Force -ErrorAction SilentlyContinue
+
       - name: Upload Cargo.lock
         if: always()
         uses: actions/upload-artifact@v4
@@ -51,7 +57,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: icam-windows-x64
-          path: target/release/icam.exe
+          path: |
+            target/release/icam.exe
+            target/release/softcam.dll
 
       - name: Upload softcam DLL
         uses: actions/upload-artifact@v4

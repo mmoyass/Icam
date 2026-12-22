@@ -84,7 +84,7 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, stats))
 }
 
-async fn handle_socket(socket: WebSocket, stats: SharedStats) {
+async fn handle_socket(mut socket: WebSocket, stats: SharedStats) {
     let id = rand_client_id();
     info!(client = %id, "WebSocket client connected");
 

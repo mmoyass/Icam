@@ -18,7 +18,7 @@ eframe = "0.29"
 egui = "0.29"
 
 # Media
-image = { version = "0.25", default-features = false, features = ["jpeg", "imageops"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 # Pairing / TLS / misc
 qrcode = "0.14"

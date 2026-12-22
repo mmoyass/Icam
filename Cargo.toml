@@ -1,20 +1,35 @@
 [package]
 name = "icam"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Turn your iPhone into a system-wide webcam on your PC over LAN"
 license = "MIT"
 
 [dependencies]
+# Web server + WebSocket (phone intake)
 axum = { version = "0.8", features = ["ws"] }
-tokio = { version = "1", features = ["full"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# GUI
+eframe = "0.29"
+egui = "0.29"
+
+# Media
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+# Pairing / TLS / misc
+qrcode = "0.14"
+rcgen = "0.14"
+time = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-libc = "0.2"
+winreg = "0.52"
 
 [profile.release]
 strip = true
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 4
+opt-level = 2

@@ -21,8 +21,11 @@ add_library(baseclasses STATIC
 )
 target_include_directories(baseclasses PUBLIC ${BC_DIR})
 target_link_libraries(baseclasses PUBLIC
-    winmm.strmiids
-    ole32 oleaut32 uuid
+    winmm
+    strmiids
+    ole32
+    oleaut32
+    uuid
 )
 
 # ── SoftcamCore (the actual DirectShow filter + frame buffer) ──
@@ -60,7 +63,7 @@ set_target_properties(softcam PROPERTIES
 )
 
 # ── Installer tool (registers/unregisters the DLL) ──
-add_executable(softcam-installer
+add_executable(softcam-installer WIN32
     ${CMAKE_SOURCE_DIR}/vendor/softcam/examples/softcam_installer/softcam_installer.cpp
 )
 target_include_directories(softcam-installer PRIVATE

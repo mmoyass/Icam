@@ -27,6 +27,14 @@ jobs:
       - name: Check
         run: cargo check --locked
 
+      - name: Upload Cargo.lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+          if-no-files-found: ignore
+
       - name: Build (release)
         run: cargo build --release
 

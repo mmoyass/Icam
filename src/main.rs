@@ -48,28 +48,26 @@ impl std::fmt::Display for Backend {
 }
 
 /// Detect the best available backend for this OS.
+/// Detect the best available backend for this OS.
 fn detect_backend() -> Backend {
-    // Windows 11 build >= 22621 (22H2) has MFCreateVirtualCamera.
-    // On older builds / Win10, fall back to DirectShow.
     #[cfg(target_os = "windows")]
     {
-        let build: u32 = std::process::Command::new("cmd")
-            .args(["/C", "ver"])
-            .output()
-            .ok()
-            .and_then(|o| {
-                let s = String::from_utf8_lossy(&o.stdout).to_string();
-                // Output: "\r\nMicrosoft Windows [Version 10.0.19045]\r\n"
-                // Parse "Version 10.0.19045" → 19045
-                s.lines()
-                    .find_map(|line| {
-                        let line = line.trim();
-                        let v = line.strip_prefix("Microsoft Windows [Version ")?
-                            .trim_end_matches(']');
-                        v.split('.').nth(2)?.parse::<u32>().ok()
-                    })
-                    .unwrap_or(0)
-            });
+        let build: u32 = {
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "ver"])
+                .output();
+            let stdout = output.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            // Parse "Microsoft Windows [Version 10.0.19045]" → 19045
+            stdout
+                .lines()
+                .find_map(|line| {
+                    let line = line.trim();
+                    let v = line.strip_prefix("Microsoft Windows [Version ")?
+                        .trim_end_matches(']');
+                    v.split('.').nth(2)?.parse::<u32>().ok()
+                })
+                .unwrap_or(0)
+        };
         if build >= 22621 {
             Backend::Mf
         } else {
@@ -78,7 +76,7 @@ fn detect_backend() -> Backend {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Backend::Dshow // non-Windows: no virtual camera, but pipeline still works for preview
+        Backend::Dshow
     }
 }
 

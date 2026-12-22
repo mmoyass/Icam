@@ -59,10 +59,15 @@ fn detect_backend() -> Backend {
             .ok()
             .and_then(|o| {
                 let s = String::from_utf8_lossy(&o.stdout).to_string();
+                // Output: "\r\nMicrosoft Windows [Version 10.0.19045]\r\n"
                 // Parse "Version 10.0.19045" → 19045
-                s.split('.')
-                    .nth(2)
-                    .and_then(|p| p.trim_end().parse().ok())
+                s.lines()
+                    .find_map(|line| {
+                        let line = line.trim();
+                        let v = line.strip_prefix("Microsoft Windows [Version ")?
+                            .trim_end_matches(']');
+                        v.split('.').nth(2)?.parse::<u32>().ok()
+                    })
                     .unwrap_or(0)
             });
         if build >= 22621 {
@@ -162,7 +167,7 @@ async fn index() -> Html<&'static str> {
 }
 
 #[derive(Serialize)]
-struct HealthResponse<'a> {
+struct HealthResponse {
     ok: bool,
     app: &'static str,
     version: &'static str,

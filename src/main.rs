@@ -1,28 +1,105 @@
 //! Icam — iPhone-to-PC webcam server.
 //!
-//! Serves the iPhone web app over HTTP(S) and receives camera frames
-//! over a WebSocket. In this skeleton stage it exposes:
+//! Launcher + camera-backend detection.
+//! Detects the OS camera API capability, offers a recommended backend,
+//! and lets the user override via CLI flag or future settings file.
 //!
 //!   GET  /        status page
-//!   GET  /health  JSON health check
+//!   GET  /health  JSON health check + backend info
 //!   GET  /ws      WebSocket upgrade point (frame intake; stubbed here)
 //!
-//! The full stream pipeline, TLS/QR pairing and virtual-camera bridge
-//! land in the milestones after this skeleton.
+//! CLI:
+//!   icam.exe                    auto-detect backend, show launcher UI
+//!   icam.exe --backend mf       force Media Foundation virtual camera
+//!   icam.exe --backend dshow    force DirectShow virtual camera
+//!   icam.exe --no-launcher      headless (just run server with auto backend)
 
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::State,
     response::{Html, IntoResponse},
     routing::get,
     Json, Router,
 };
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tracing::info;
 
-/// Frames received over the WebSocket (counter — real pipeline comes later).
+// ── Backend detection ──────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    /// Windows 11 22H2+ Media Foundation Virtual Camera (MFCreateVirtualCamera)
+    Mf,
+    /// DirectShow filter (OBS-style) — works on Win10 and Win11
+    Dshow,
+}
+
+impl std::fmt::Display for Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Backend::Mf => write!(f, "Media Foundation Virtual Camera"),
+            Backend::Dshow => write!(f, "DirectShow Virtual Camera"),
+        }
+    }
+}
+
+/// Detect the best available backend for this OS.
+fn detect_backend() -> Backend {
+    // Windows 11 build >= 22621 (22H2) has MFCreateVirtualCamera.
+    // On older builds / Win10, fall back to DirectShow.
+    #[cfg(target_os = "windows")]
+    {
+        let build: u32 = std::process::Command::new("cmd")
+            .args(["/C", "ver"])
+            .output()
+            .ok()
+            .and_then(|o| {
+                let s = String::from_utf8_lossy(&o.stdout).to_string();
+                // Parse "Version 10.0.19045" → 19045
+                s.split('.')
+                    .nth(2)
+                    .and_then(|p| p.trim_end().parse().ok())
+                    .unwrap_or(0)
+            });
+        if build >= 22621 {
+            Backend::Mf
+        } else {
+            Backend::Dshow
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Backend::Dshow // non-Windows: no virtual camera, but pipeline still works for preview
+    }
+}
+
+/// Parse --backend from CLI args.
+fn parse_backend_arg() -> Option<Backend> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--backend" && i + 1 < args.len() {
+            return match args[i + 1].to_lowercase().as_str() {
+                "mf" | "mediastudio" | "mfvcam" => Some(Backend::Mf),
+                "dshow" | "directshow" | "ds" => Some(Backend::Dshow),
+                _ => None,
+            };
+        }
+        i += 1;
+    }
+    None
+}
+
+fn has_flag(name: &str) -> bool {
+    std::env::args().any(|a| a == name)
+}
+
+// ── Stats ──────────────────────────────────────────────────────────
+
 #[derive(Default)]
 struct Stats {
     frames_received: AtomicU64,
@@ -30,6 +107,16 @@ struct Stats {
 }
 
 type SharedStats = Arc<Stats>;
+
+// ── App State ──────────────────────────────────────────────────────
+
+#[derive(Clone)]
+struct AppState {
+    stats: SharedStats,
+    backend: Backend,
+}
+
+// ── Web UI ─────────────────────────────────────────────────────────
 
 const INDEX_HTML: &str = r#"<!doctype html>
 <html lang="en">
@@ -47,19 +134,26 @@ const INDEX_HTML: &str = r#"<!doctype html>
   .accent { color:#0a84ff; }
   p { color:#999; }
   code { background:#000; padding:2px 6px; border-radius:4px; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:6px;
+           font-size:.8rem; font-weight:600; }
+  .badge-mf { background:#1b4332; color:#52b788; }
+  .badge-dshow { background:#3d2b1f; color:#e6a157; }
 </style>
 </head>
 <body>
   <div class="card">
     <h1>📱 <span class="accent">Icam</span> Server</h1>
-    <p>Running. Skeleton stage.</p>
-    <p>Endpoints:</p>
-    <ul>
-      <li><code>GET /health</code></li>
-      <li><code>GET /ws</code> — WebSocket (stream intake)</li>
-    </ul>
+    <p id="backend">...</p>
     <p>iPhone pairing &amp; streaming UI arrives in the next milestone.</p>
   </div>
+  <script>
+    fetch('/health').then(r=>r.json()).then(d=>{
+      const b = d.backend || '?';
+      const cls = b === 'mf' ? 'badge-mf' : 'badge-dshow';
+      document.getElementById('backend').innerHTML =
+        'Backend: <span class="badge ' + cls + '">' + b.toUpperCase() + '</span>';
+    });
+  </script>
 </body>
 </html>"#;
 
@@ -67,29 +161,42 @@ async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
-async fn health(stats: axum::extract::State<SharedStats>) -> impl IntoResponse {
-    Json(json!({
-        "ok": true,
-        "app": "icam",
-        "version": env!("CARGO_PKG_VERSION"),
-        "frames_received": stats.frames_received.load(Ordering::Relaxed),
-        "bytes_received": stats.bytes_received.load(Ordering::Relaxed),
-    }))
+#[derive(Serialize)]
+struct HealthResponse<'a> {
+    ok: bool,
+    app: &'static str,
+    version: &'static str,
+    backend: &'static str,
+    frames_received: u64,
+    bytes_received: u64,
+}
+
+async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    let b = match state.backend {
+        Backend::Mf => "mf",
+        Backend::Dshow => "dshow",
+    };
+    Json(HealthResponse {
+        ok: true,
+        app: "icam",
+        version: env!("CARGO_PKG_VERSION"),
+        backend: b,
+        frames_received: state.stats.frames_received.load(Ordering::Relaxed),
+        bytes_received: state.stats.bytes_received.load(Ordering::Relaxed),
+    })
 }
 
 async fn ws_handler(
     ws: WebSocketUpgrade,
-    axum::extract::State(stats): axum::extract::State<SharedStats>,
+    State(state): State<AppState>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, stats))
+    ws.on_upgrade(move |socket| handle_socket(socket, state.stats))
 }
 
 async fn handle_socket(mut socket: WebSocket, stats: SharedStats) {
     let id = rand_client_id();
     info!(client = %id, "WebSocket client connected");
 
-    // Keep the socket alive; count incoming frames. The real frame
-    // pipeline (decode → rotate/crop → shared memory) replaces this stub.
     while let Some(Ok(msg)) = socket.recv().await {
         match msg {
             Message::Binary(bytes) => {
@@ -99,7 +206,6 @@ async fn handle_socket(mut socket: WebSocket, stats: SharedStats) {
                     .fetch_add(bytes.len() as u64, Ordering::Relaxed);
             }
             Message::Text(text) => {
-                // Control messages (settings, orientation events...) — stub: log
                 info!(client = %id, "control msg: {}", &text.chars().take(120).collect::<String>());
             }
             Message::Close(_) => break,
@@ -118,6 +224,43 @@ fn rand_client_id() -> String {
     format!("c-{n:x}")
 }
 
+// ── Launcher UI (CLI) ─────────────────────────────────────────────
+
+fn print_launcher(backend: Backend, manual: bool) {
+    println!();
+    println!("  ╔══════════════════════════════════════════════╗");
+    println!("  ║           📱  Icam  Launcher  🖥️            ║");
+    println!("  ╚══════════════════════════════════════════════╝");
+    println!();
+
+    match backend {
+        Backend::Mf => {
+            println!("  ✅ Detected: Windows 11 — Media Foundation Virtual Camera");
+            println!("     (modern API, appears in all apps including browsers)");
+        }
+        Backend::Dshow => {
+            println!("  ⚠️  Detected: Windows 10 (or older Win11)");
+            println!("     Using DirectShow Virtual Camera (OBS-style)");
+            println!("     Works in OBS/Zoom/Discord; browser support varies.");
+        }
+    }
+
+    if manual {
+        println!("  🔧 Manual override: using user-selected backend");
+    } else {
+        println!("  🔄 Auto-detected backend. Override with:");
+        println!("     icam.exe --backend mf     (force Media Foundation)");
+        println!("     icam.exe --backend dshow  (force DirectShow)");
+    }
+
+    println!();
+    println!("  Server starting on http://0.0.0.0:8765");
+    println!("  Press Ctrl+C to stop.");
+    println!();
+}
+
+// ── Main ───────────────────────────────────────────────────────────
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -127,16 +270,26 @@ async fn main() {
         )
         .init();
 
+    let detected = detect_backend();
+    let manual = parse_backend_arg();
+    let backend = manual.unwrap_or(detected);
+
+    if !has_flag("--no-launcher") {
+        print_launcher(backend, manual.is_some());
+    }
+
     let stats: SharedStats = Arc::new(Stats::default());
+
+    let state = AppState { stats, backend };
 
     let app = Router::new()
         .route("/", get(index))
         .route("/health", get(health))
         .route("/ws", get(ws_handler))
-        .with_state(stats);
+        .with_state(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], 8765));
-    info!("Icam server skeleton listening on http://{addr}");
+    info!("Icam server listening on http://{addr}  backend={backend}");
 
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     axum::serve(listener, app).await.unwrap();

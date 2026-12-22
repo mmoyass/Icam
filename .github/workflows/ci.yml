@@ -17,6 +17,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install Rust (stable, MSVC)
         uses: dtolnay/rust-toolchain@stable
@@ -24,8 +26,18 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Check
+      # ── Build softcam DLL + installer via CMake ──
+      - name: Configure CMake
+        run: cmake -B build -A x64
+
+      - name: Build softcam (CMake)
+        run: cmake --build build --config Release --parallel
+
+      - name: Check (Rust)
         run: cargo check
+
+      - name: Build (Rust release)
+        run: cargo build --release
 
       - name: Upload Cargo.lock
         if: always()
@@ -35,14 +47,25 @@ jobs:
           path: Cargo.lock
           if-no-files-found: ignore
 
-      - name: Build (release)
-        run: cargo build --release
-
-      - name: Upload binary
+      - name: Upload Rust binary
         uses: actions/upload-artifact@v4
         with:
           name: icam-windows-x64
           path: target/release/icam.exe
+
+      - name: Upload softcam DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: softcam-dll-x64
+          path: |
+            build/Release/softcam.dll
+            build/include/softcam.h
+
+      - name: Upload softcam installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: softcam-installer-x64
+          path: build/Release/softcam-installer.exe
 
   release:
     name: Release
@@ -55,12 +78,28 @@ jobs:
         with:
           name: icam-windows-x64
 
-      - name: Zip
-        run: zip icam-windows-x64.zip icam.exe
+      - name: Download softcam DLL
+        uses: actions/download-artifact@v4
+        with:
+          name: softcam-dll-x64
+
+      - name: Download installer
+        uses: actions/download-artifact@v4
+        with:
+          name: softcam-installer-x64
+
+      - name: Zip everything
+        run: |
+          zip icam-windows-x64.zip icam.exe
+          zip softcam-windows-x64.zip softcam.dll softcam.h
+          zip softcam-installer-windows-x64.zip softcam-installer.exe
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          files: icam-windows-x64.zip
+          files: |
+            icam-windows-x64.zip
+            softcam-windows-x64.zip
+            softcam-installer-windows-x64.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

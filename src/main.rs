@@ -11,8 +11,11 @@
 //! CLI:
 //!   icam.exe                    auto-detect backend, show launcher UI
 //!   icam.exe --backend mf       force Media Foundation virtual camera
-//!   icam.exe --backend dshow    force DirectShow virtual camera
+//!   icam.exe --backend dshow    force DirectShow virtual camera (softcam)
 //!   icam.exe --no-launcher      headless (just run server with auto backend)
+//!   icam.exe --demo             start a 320x240 bouncing-balls test camera
+
+mod softcam_ffi;
 
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
@@ -34,7 +37,7 @@ use tracing::info;
 pub enum Backend {
     /// Windows 11 22H2+ Media Foundation Virtual Camera (MFCreateVirtualCamera)
     Mf,
-    /// DirectShow filter (OBS-style) — works on Win10 and Win11
+    /// DirectShow filter (softcam-based) — works on Win10 and Win11
     Dshow,
 }
 
@@ -42,12 +45,11 @@ impl std::fmt::Display for Backend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Backend::Mf => write!(f, "Media Foundation Virtual Camera"),
-            Backend::Dshow => write!(f, "DirectShow Virtual Camera"),
+            Backend::Dshow => write!(f, "DirectShow Virtual Camera (Softcam)"),
         }
     }
 }
 
-/// Detect the best available backend for this OS.
 /// Detect the best available backend for this OS.
 fn detect_backend() -> Backend {
     #[cfg(target_os = "windows")]
@@ -56,13 +58,16 @@ fn detect_backend() -> Backend {
             let output = std::process::Command::new("cmd")
                 .args(["/C", "ver"])
                 .output();
-            let stdout = output.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-            // Parse "Microsoft Windows [Version 10.0.19045]" → 19045
+            let stdout = output
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            // Parse "Microsoft Windows [Version 10.0.19045]" -> 19045
             stdout
                 .lines()
                 .find_map(|line| {
                     let line = line.trim();
-                    let v = line.strip_prefix("Microsoft Windows [Version ")?
+                    let v = line
+                        .strip_prefix("Microsoft Windows [Version ")?
                         .trim_end_matches(']');
                     v.split('.').nth(2)?.parse::<u32>().ok()
                 })
@@ -227,33 +232,111 @@ fn rand_client_id() -> String {
     format!("c-{n:x}")
 }
 
+// ── Demo camera (bouncing balls, for testing softcam) ──────────────
+
+const DEMO_W: u32 = 320;
+const DEMO_H: u32 = 240;
+
+async fn run_demo_camera() {
+    use softcam_ffi::SoftcamCamera;
+    use std::time::{Duration, Instant};
+
+    let cam = match SoftcamCamera::new(DEMO_W, DEMO_H, 30.0) {
+        Some(c) => c,
+        None => {
+            eprintln!("[demo] Failed to create softcam camera. Is softcam.dll available?");
+            return;
+        }
+    };
+
+    println!("[demo] Softcam camera created: {}x{}", DEMO_W, DEMO_H);
+    println!("[demo] Waiting for a connection (app to open the camera)...");
+    cam.wait_for_connection(0.0); // block until connected
+    println!("[demo] Connected! Sending bouncing-balls demo frames.");
+
+    let mut frame = vec![0u8; (DEMO_W * DEMO_H * 3) as usize];
+    let frame_size = frame.len();
+    let interval = Duration::from_secs_f32(1.0 / 30.0);
+    let start = Instant::now();
+    let mut frame_idx: u64 = 0;
+
+    loop {
+        let t = start.elapsed().as_secs_f32();
+        // Simple bouncing ball pattern: two circles bouncing
+        for y in 0..DEMO_H {
+            for x in 0..DEMO_W {
+                let idx = ((y * DEMO_W + x) * 3) as usize;
+                // Ball 1: bounces left-right
+                let bx1 = (DEMO_W as f32 * 0.25) + (DEMO_W as f32 * 0.5 * (t * 0.7).sin() * 0.5 + 0.5);
+                let by1 = DEMO_H as f32 * 0.5;
+                let d1 = ((x as f32 - bx1).powi(2) + (y as f32 - by1).powi(2)).sqrt();
+                // Ball 2: bounces up-down
+                let bx2 = DEMO_W as f32 * 0.75;
+                let by2 = (DEMO_H as f32 * 0.5) + (DEMO_H as f32 * 0.3 * (t * 1.1).sin());
+                let d2 = ((x as f32 - bx2).powi(2) + (y as f32 - by2).powi(2)).sqrt();
+
+                let in1 = d1 < 30.0;
+                let in2 = d2 < 25.0;
+
+                if in1 {
+                    frame[idx] = 255; // B
+                    frame[idx + 1] = 100; // G
+                    frame[idx + 2] = 50; // R
+                } else if in2 {
+                    frame[idx] = 50;
+                    frame[idx + 1] = 200;
+                    frame[idx + 2] = 255;
+                } else {
+                    frame[idx] = 20;
+                    frame[idx + 1] = 20;
+                    frame[idx + 2] = 20;
+                }
+            }
+        }
+
+        cam.send_frame(&frame);
+        frame_idx += 1;
+
+        if frame_idx % 300 == 0 {
+            println!("[demo] Sent {frame_idx} frames");
+        }
+
+        // Pace to ~30fps
+        let elapsed = start.elapsed();
+        let target = Duration::from_secs_f64(frame_idx as f64 / 30.0);
+        if target > elapsed {
+            tokio::time::sleep(target - elapsed).await;
+        }
+    }
+}
+
 // ── Launcher UI (CLI) ─────────────────────────────────────────────
 
 fn print_launcher(backend: Backend, manual: bool) {
     println!();
-    println!("  ╔══════════════════════════════════════════════╗");
-    println!("  ║           📱  Icam  Launcher  🖥️            ║");
-    println!("  ╚══════════════════════════════════════════════╝");
+    println!("  ============================================");
+    println!("       Icam Launcher");
+    println!("  ============================================");
     println!();
 
     match backend {
         Backend::Mf => {
-            println!("  ✅ Detected: Windows 11 — Media Foundation Virtual Camera");
-            println!("     (modern API, appears in all apps including browsers)");
+            println!("  [OK] Detected: Windows 11 - Media Foundation Virtual Camera");
+            println!("       (modern API, appears in all apps including browsers)");
         }
         Backend::Dshow => {
-            println!("  ⚠️  Detected: Windows 10 (or older Win11)");
-            println!("     Using DirectShow Virtual Camera (OBS-style)");
-            println!("     Works in OBS/Zoom/Discord; browser support varies.");
+            println!("  [!!] Detected: Windows 10 (or older Win11)");
+            println!("       Using DirectShow Virtual Camera (Softcam)");
+            println!("       Works in OBS/Zoom/Discord/browsers via DirectShow bridge.");
         }
     }
 
     if manual {
-        println!("  🔧 Manual override: using user-selected backend");
+        println!("  [..] Manual override: using user-selected backend");
     } else {
-        println!("  🔄 Auto-detected backend. Override with:");
-        println!("     icam.exe --backend mf     (force Media Foundation)");
-        println!("     icam.exe --backend dshow  (force DirectShow)");
+        println!("  [??] Auto-detected backend. Override with:");
+        println!("       icam.exe --backend mf     (force Media Foundation)");
+        println!("       icam.exe --backend dshow  (force DirectShow)");
     }
 
     println!();
@@ -269,7 +352,7 @@ async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,tower_http=debug".into()),
+                .unwrap_or_else(|_| "info".into()),
         )
         .init();
 
@@ -281,8 +364,13 @@ async fn main() {
         print_launcher(backend, manual.is_some());
     }
 
-    let stats: SharedStats = Arc::new(Stats::default());
+    // Demo mode: just start a test camera and exit
+    if has_flag("--demo") {
+        run_demo_camera().await;
+        return;
+    }
 
+    let stats: SharedStats = Arc::new(Stats::default());
     let state = AppState { stats, backend };
 
     let app = Router::new()

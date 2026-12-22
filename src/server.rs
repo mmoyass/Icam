@@ -52,7 +52,7 @@ pub async fn run(
     // Primary LAN IP for the URL shown to the phone
     let lan_ip = hostnames
         .iter()
-        .find(|h| h != "localhost")
+        .find(|h| h.as_str() != "localhost")
         .cloned()
         .unwrap_or_else(|| "localhost".to_string());
 
@@ -148,7 +148,7 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
-async fn handle_socket(socket: WebSocket, state: ServerState) {
+async fn handle_socket(mut socket: WebSocket, state: ServerState) {
     let id = format!("c{:x}", rand_u64());
     info!(client = %id, "phone connected");
 
@@ -242,7 +242,7 @@ fn make_preview(rgb: &[u8], w: u32, h: u32) -> Arc<Vec<u8>> {
 
     let img = image::RgbImage::from_raw(w, h, rgb.to_vec())
         .unwrap_or_else(|| image::RgbImage::new(1, 1));
-    let scaled = img.thumbnail(480, 480);
+    let scaled = img.thumbnail_exact(480, 480);
 
     let mut out = Cursor::new(Vec::new());
     let mut enc = JpegEncoder::new_with_quality(&mut out, 70);

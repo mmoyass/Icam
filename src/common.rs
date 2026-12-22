@@ -173,14 +173,14 @@ pub fn register_driver(dll_path: &PathBuf) -> Result<(), String> {
         // 1. Register the COM server (InprocServer32)
         let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
         let (clsid_key, _) = hkcr
-            .CreateSubKey(&format!("CLSID\\{clsid}"))
+            .create_subkey(&format!("CLSID\\{clsid}"))
             .map_err(|e| format!("CLSID key: {e}"))?;
         clsid_key
             .set_value("", &"DirectShow Softcam")
             .map_err(|e| format!("name: {e}"))?;
 
         let (inproc, _) = clsid_key
-            .CreateSubKey("InprocServer32")
+            .create_subkey("InprocServer32")
             .map_err(|e| format!("InprocServer32: {e}"))?;
         inproc
             .set_value("", &dll_path.to_string_lossy().to_string())
@@ -193,7 +193,7 @@ pub fn register_driver(dll_path: &PathBuf) -> Result<(), String> {
         //    VideoInputDeviceCategory CLSID: {860BB310-5D01-11d0-BD3B-00A0C911CE86}
         let cat = "{860BB310-5D01-11d0-BD3B-00A0C911CE86}";
         let (inst, _) = hkcr
-            .CreateSubKey(&format!("CLSID\\{cat}\\Instance\\{clsid}"))
+            .create_subkey(&format!("CLSID\\{cat}\\Instance\\{clsid}"))
             .map_err(|e| format!("instance: {e}"))?;
         inst.set_value("FriendlyName", &"DirectShow Softcam")
             .map_err(|e| format!("friendly: {e}"))?;

@@ -215,8 +215,8 @@ impl eframe::App for IcamApp {
 
                     // QR code
                     if let Some(tex) = &self.qr_texture {
-                        let (w, h) = tex.size();
-                        let display = w.min(240.0) as f32;
+                        let [w, h] = tex.size();
+                        let display = w.min(240) as f32;
                         let scale = display / w as f32;
                         ui.add(
                             egui::Image::from_texture(tex)
@@ -415,6 +415,11 @@ fn main() -> eframe::Result<()> {
 
 /// Headless demo camera (no GUI) for testing the virtual camera driver.
 fn run_demo() -> eframe::Result<()> {
+    run_demo_impl();
+    Ok(())
+}
+
+fn run_demo_impl() {
     use softcam_ffi::SoftcamCamera;
     use std::time::{Duration, Instant};
 

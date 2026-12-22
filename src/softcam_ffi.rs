@@ -27,6 +27,13 @@ pub struct SoftcamCamera {
     height: u32,
 }
 
+// SoftcamCamera holds a raw pointer (not Send/Sync by default).
+// The softcam sender API is thread-safe (frames are copied into shared
+// memory under a mutex), and in Icam the camera is only ever used from
+// the single task that owns the WebSocket connection, so asserting Send
+// is sound here.
+unsafe impl Send for SoftcamCamera {}
+
 impl SoftcamCamera {
     /// Create a new softcam virtual camera.
     ///

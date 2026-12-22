@@ -4,13 +4,11 @@
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     extract::State,
-    http::StatusCode,
     response::{Html, IntoResponse},
     routing::get,
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -238,11 +236,12 @@ fn decode_jpeg_to_rgb(jpeg: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 /// Build a small preview JPEG from an RGB frame.
 fn make_preview(rgb: &[u8], w: u32, h: u32) -> Arc<Vec<u8>> {
     use image::codecs::jpeg::JpegEncoder;
+    use image::imageops::resize;
     use std::io::Cursor;
 
     let img = image::RgbImage::from_raw(w, h, rgb.to_vec())
         .unwrap_or_else(|| image::RgbImage::new(1, 1));
-    let scaled = img.thumbnail_exact(480, 480);
+    let scaled = resize(&img, 480, 480, image::imageops::FilterType::Triangle);
 
     let mut out = Cursor::new(Vec::new());
     let mut enc = JpegEncoder::new_with_quality(&mut out, 70);

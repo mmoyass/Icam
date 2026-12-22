@@ -1,4 +1,5 @@
-# Rust
+# Build outputs
+/bin
 /target
 **/*.rs.bk
 

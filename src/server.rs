@@ -101,8 +101,10 @@ pub async fn run(
 async fn index() -> impl IntoResponse {
     // Cache-bust: the phone page changes often during development; never let
     // Safari serve a stale copy.
-    [(http::header::CACHE_CONTROL, "no-store, no-cache, must-revalidate, max-age=0")],
-    Html(PHONE_PAGE)
+    (
+        [(http::header::CACHE_CONTROL, "no-store, no-cache, must-revalidate, max-age=0")],
+        Html(PHONE_PAGE),
+    )
 }
 
 #[derive(Serialize)]

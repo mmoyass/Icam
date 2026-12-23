@@ -99,6 +99,9 @@ pub async fn run(
 }
 
 async fn index() -> impl IntoResponse {
+    // Cache-bust: the phone page changes often during development; never let
+    // Safari serve a stale copy.
+    [(http::header::CACHE_CONTROL, "no-store, no-cache, must-revalidate, max-age=0")],
     Html(PHONE_PAGE)
 }
 
@@ -139,6 +142,28 @@ struct PhoneConfig {
     mirror: Option<bool>,
 }
 
+/// Rotation state applied server-side to outgoing frames.
+#[derive(Default)]
+struct RotationState {
+    degrees: std::sync::atomic::AtomicU32,
+    mirror: std::sync::atomic::AtomicBool,
+}
+
+impl RotationState {
+    fn store(&self, v: u32) {
+        self.degrees.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn load(&self) -> u32 {
+        self.degrees.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn set_mirror(&self, v: bool) {
+        self.mirror.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn mirror(&self) -> bool {
+        self.mirror.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<ServerState>,
@@ -160,6 +185,7 @@ async fn handle_socket(mut socket: WebSocket, state: ServerState) {
     // once we know the negotiated size.
     let mut camera: Option<SoftcamCamera> = None;
     let mut current_size: (u32, u32) = (0, 0);
+    let rotation = std::sync::Arc::new(RotationState::default());
 
     while let Some(Ok(msg)) = socket.recv().await {
         match msg {
@@ -167,9 +193,12 @@ async fn handle_socket(mut socket: WebSocket, state: ServerState) {
                 state.live.frames.fetch_add(1, Ordering::Relaxed);
                 state.live.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
 
-                // Decode JPEG → RGB, scale preview, feed camera
+                // Decode JPEG → RGB, apply rotation (server-side), feed camera
                 match decode_jpeg_to_rgb(&bytes) {
-                    Some((w, h, rgb)) => {
+                    Some((w, h, mut rgb)) => {
+                        // Apply rotation + mirror server-side: the phone sends
+                        // frames unrotated (fast) and we rotate here (cheap).
+                        let (w, h) = apply_rotation(&mut rgb, w, h, rotation.load(), rotation.mirror());
                         // (Re)create camera if size changed or none yet
                         if current_size != (w, h) || camera.is_none() {
                             // framerate 0 = real-time: every frame sent immediately,
@@ -203,6 +232,12 @@ async fn handle_socket(mut socket: WebSocket, state: ServerState) {
                         if let Some(fps) = cfg.fps {
                             state.live.fps.store(fps, Ordering::Relaxed);
                         }
+                        if let Some(r) = cfg.rotation {
+                            rotation.store(r % 360);
+                        }
+                        if let Some(m) = cfg.mirror {
+                            rotation.set_mirror(m);
+                        }
                         if let (Some(w), Some(h)) = (cfg.width, cfg.height) {
                             info!(client = %id, "phone config: {w}x{h} @ {}fps rotation={:?}",
                                 cfg.fps.unwrap_or(30), cfg.rotation);
@@ -231,6 +266,60 @@ fn decode_jpeg_to_rgb(jpeg: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let rgb = img.to_rgb8();
     let (w, h) = rgb.dimensions();
     Some((w, h, rgb.into_raw()))
+}
+
+/// Rotate an RGB frame by 90/180/270° and optionally mirror horizontally.
+/// Returns (new_width, new_height, rgb).
+fn apply_rotation(rgb: &mut Vec<u8>, w: u32, h: u32, rot: u32, mirror: bool) -> (u32, u32) {
+    let rot = rot % 360;
+
+    if rot == 90 || rot == 270 {
+        // Rotate in place (90/270 need dimension swap).
+        let mut o = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let src = ((y * w + x) * 3) as usize;
+                let (dx, dy) = if rot == 90 {
+                    (h - 1 - y, x)
+                } else {
+                    (y, w - 1 - x)
+                };
+                let dst = ((dy * h + dx) * 3) as usize;
+                o[dst..dst + 3].copy_from_slice(&rgb[src..src + 3]);
+            }
+        }
+        *rgb = o;
+    } else if rot == 180 {
+        for y in 0..h / 2 {
+            for x in 0..w {
+                let a = ((y * w + x) * 3) as usize;
+                let b = (((h - 1 - y) * w + (w - 1 - x)) * 3) as usize;
+                rgb.swap(a, b);
+                rgb.swap(a + 1, b + 1);
+                rgb.swap(a + 2, b + 2);
+            }
+        }
+    }
+
+    if mirror {
+        let width = if rot == 90 || rot == 270 { h } else { w };
+        let height = if rot == 90 || rot == 270 { w } else { h };
+        for y in 0..height {
+            for x in 0..(width / 2) {
+                let left = ((y * width + x) * 3) as usize;
+                let right = ((y * width + (width - 1 - x)) * 3) as usize;
+                rgb.swap(left, right);
+                rgb.swap(left + 1, right + 1);
+                rgb.swap(left + 2, right + 2);
+            }
+        }
+    }
+
+    if rot == 90 || rot == 270 {
+        (h, w)
+    } else {
+        (w, h)
+    }
 }
 
 /// Build a small preview JPEG from an RGB frame.

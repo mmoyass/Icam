@@ -70,7 +70,7 @@ pub const PHONE_PAGE: &str = r#"<!doctype html>
     <div class="row">
       <button id="rotateBtn">⟳ Rotate</button>
       <button id="flipBtn">⇋ Flip</button>
-      <button id="startStop" class="danger">Stop</button>
+      <button id="startStop" class="primary">Start</button>
     </div>
     <div id="stats">— fps · — Mbps</div>
   </div>
@@ -93,6 +93,7 @@ let deviceOrientation = 0;
 let mirror = false;
 let camerasLoaded = false;
 let changingCamera = false;
+let selectedCameraId = ''; // remembered so re-renders never lose the choice
 
 function setStatus(msg, isError=false) {
   statusEl.textContent = msg;
@@ -105,6 +106,9 @@ function updateOrientation() {
   if (!autoRotate) return;
   const angle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
   deviceOrientation = ((angle % 360) + 360) % 360;
+  // Preview is rotated with CSS (free/GPU). Stream frames are sent
+  // UNROTATED; the PC applies rotation server-side.
+  video.style.transform = 'rotate(' + deviceOrientation + 'deg)';
 }
 window.addEventListener('orientationchange', updateOrientation);
 if (screen.orientation) screen.orientation.addEventListener('change', updateOrientation);
@@ -119,7 +123,8 @@ async function listCameras() {
     const devices = await navigator.mediaDevices.enumerateDevices();
     const cams = devices.filter(d => d.kind === 'videoinput');
     const sel = $('cameraList');
-    const prev = sel.value;
+    // Remember the current choice BEFORE wiping the list.
+    const prev = selectedCameraId || sel.value;
     sel.innerHTML = '';
     cams.forEach((c, i) => {
       const opt = document.createElement('option');
@@ -127,8 +132,14 @@ async function listCameras() {
       opt.textContent = c.label || ('Camera ' + (i+1));
       sel.appendChild(opt);
     });
-    // Restore previous selection if still present (prevents auto-switch glitches)
-    if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+    // Restore the remembered choice if it still exists — never switch
+    // cameras implicitly.
+    if (prev && [...sel.options].some(o => o.value === prev)) {
+      sel.value = prev;
+    } else if (sel.options.length) {
+      sel.value = sel.options[0].value;
+    }
+    selectedCameraId = sel.value;
     $('camSelect').style.display = cams.length > 1 ? 'flex' : 'none';
   } catch(e) { console.warn('cam list', e); }
   finally { enumerating = false; }
@@ -141,7 +152,8 @@ async function start() {
   try {
     const [w, h] = $('resolution').value.split('x').map(Number);
     const fps = parseInt($('fps').value);
-    const deviceId = $('cameraList').value || undefined;
+    selectedCameraId = $('cameraList').value || '';
+    const deviceId = selectedCameraId || undefined;
 
     const constraints = {
       video: {
@@ -214,6 +226,9 @@ function currentRotation() {
 }
 
 // ── Frame capture & send ──
+// IMPORTANT: frames are sent WITHOUT rotation/mirror. Rotating a 4K frame in
+// JS on every send is far too slow; the PC applies rotation/mirror server-side
+// (cheap). The phone preview is rotated with CSS (GPU, free).
 let sendingBusy = false;
 
 function scheduleSends() {
@@ -233,16 +248,11 @@ function captureAndSend() {
   if (sendingBusy) return;
   sendingBusy = true;
 
-  const rot = currentRotation();
-  const swap = (rot === 90 || rot === 270);
-  canvas.width = swap ? video.videoHeight : video.videoWidth;
-  canvas.height = swap ? video.videoWidth : video.videoHeight;
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
 
   ctx.save();
-  ctx.translate(canvas.width / 2, canvas.height / 2);
-  ctx.rotate(rot * Math.PI / 180);
-  if (mirror) ctx.scale(-1, 1);
-  ctx.drawImage(video, -video.videoWidth / 2, -video.videoHeight / 2);
+  ctx.drawImage(video, 0, 0);
   ctx.restore();
 
   // JPEG quality: 0.8 is a good default for WiFi.
@@ -274,20 +284,28 @@ setInterval(() => {
 // ── UI handlers ──
 $('startStop').onclick = () => running ? stop() : start();
 
+function sendConfig() {
+  if (ws && ws.readyState === 1 && running) {
+    ws.send(JSON.stringify({
+      type: 'config',
+      rotation: currentRotation(),
+      mirror: mirror
+    }));
+  }
+  // Keep the phone preview aligned with the frame orientation the PC will use.
+  video.style.transform = 'rotate(' + currentRotation() + 'deg)';
+}
+
 $('rotateBtn').onclick = () => {
   autoRotate = !autoRotate;
   $('rotateBtn').textContent = autoRotate ? '⟳ Auto' : '⟳ Manual';
   if (!autoRotate) rotation = (rotation + 90) % 360;
-  if (ws && ws.readyState === 1 && running) {
-    ws.send(JSON.stringify({ type: 'config', rotation: currentRotation(), mirror }));
-  }
+  sendConfig();
 };
 
 $('flipBtn').onclick = () => {
   mirror = !mirror;
-  if (ws && ws.readyState === 1 && running) {
-    ws.send(JSON.stringify({ type: 'config', rotation: currentRotation(), mirror }));
-  }
+  sendConfig();
 };
 
 // Rebuild camera list when devices change (e.g. after permission granted),
@@ -296,12 +314,16 @@ if (navigator.mediaDevices.addEventListener) {
   navigator.mediaDevices.addEventListener('devicechange', () => { if (camerasLoaded) listCameras(); });
 }
 
-$('cameraList').onchange = () => {
-  if (changingCamera) return;
+// Camera change is explicit (user taps the dropdown). We restart the stream
+// with the chosen deviceId. The `changingCamera` flag prevents any feedback
+// loop from list re-renders touching the select.
+$('cameraList').addEventListener('change', (ev) => {
+  if (changingCamera || !running) return;
   changingCamera = true;
+  selectedCameraId = ev.target.value;
   stop();
   setTimeout(() => { changingCamera = false; start(); }, 300);
-};
+});
 $('resolution').onchange = () => { if (running) { stop(); setTimeout(start, 300); } };
 $('fps').onchange = () => { if (running) { stop(); setTimeout(start, 300); } };
 
@@ -314,7 +336,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && running) requestWakeLock();
 });
 
-// Auto-start on load (after user gesture is required by iOS, so show Start button)
+// Auto-start disabled: iOS requires a user tap for camera access.
+// The user must press Start.
 setStatus('Tap Start to begin');
 </script>
 </body>

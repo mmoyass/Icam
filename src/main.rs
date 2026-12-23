@@ -31,6 +31,7 @@ pub struct IcamApp {
     settings: common::Settings,
     backend: common::Backend,
     show_launcher: bool,
+    show_settings: bool,
     _runtime: tokio::runtime::Runtime,
     server_handle: Option<tokio::task::JoinHandle<()>>,
     qr_texture: Option<egui::TextureHandle>,
@@ -48,6 +49,7 @@ impl IcamApp {
             settings,
             backend,
             show_launcher: true,
+            show_settings: false,
             _runtime: tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -182,6 +184,97 @@ impl eframe::App for IcamApp {
             }
         }
 
+        // ── Settings window ──
+        if self.show_settings {
+            let mut open = self.show_settings;
+            egui::Window::new("Icam — Settings")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.add_space(4.0);
+
+                    ui.heading("Server");
+                    ui.horizontal(|ui| {
+                        ui.label("Port:");
+                        let mut port = self.settings.port.to_string();
+                        if ui.text_edit_singleline(&mut port).changed() {
+                            if let Ok(p) = port.parse::<u16>() {
+                                self.settings.port = p;
+                            }
+                        }
+                    });
+                    ui.checkbox(&mut self.settings.autostart_server,
+                        "Start server automatically");
+
+                    ui.add_space(10.0);
+                    ui.heading("Camera driver");
+                    let registered = common::is_driver_registered();
+                    ui.label(if registered {
+                        "Status: installed ✓"
+                    } else {
+                        "Status: not installed"
+                    });
+                    if let Some(dll) = common::find_softcam_dll() {
+                        ui.monospace(dll.to_string_lossy().to_string());
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Install").clicked() {
+                            if let Some(dll) = common::find_softcam_dll() {
+                                match common::register_driver(&dll) {
+                                    Ok(()) => {
+                                        let mut s = self.state.lock().unwrap();
+                                        s.status_msg = "Driver installed.".into();
+                                    }
+                                    Err(e) => {
+                                        let mut s = self.state.lock().unwrap();
+                                        s.error = format!("Install failed: {e}. Run as administrator.");
+                                    }
+                                }
+                            }
+                        }
+                        if ui.button("Uninstall").clicked() {
+                            match common::unregister_driver() {
+                                Ok(()) => {
+                                    let mut s = self.state.lock().unwrap();
+                                    s.status_msg = "Driver unregistered.".into();
+                                }
+                                Err(e) => {
+                                    let mut s = self.state.lock().unwrap();
+                                    s.error = format!("Uninstall failed: {e}");
+                                }
+                            }
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    ui.heading("Backend");
+                    ui.radio_value(&mut self.settings.backend_choice, common::BackendChoice::Auto,
+                        format!("Auto ({})", common::detect_backend().label()));
+                    ui.radio_value(&mut self.settings.backend_choice, common::BackendChoice::Mf,
+                        "Media Foundation (Win11)");
+                    ui.radio_value(&mut self.settings.backend_choice, common::BackendChoice::Dshow,
+                        "DirectShow (Softcam)");
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Save & restart server").clicked() {
+                            self.settings.save();
+                            self.backend = self.settings.backend_choice.resolve();
+                            self.stop_server();
+                            self.start_server();
+                            open = false;
+                        }
+                        if ui.button("Close").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+            if !open {
+                self.show_settings = false;
+            }
+        }
+
         // ── Main window ──
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -197,7 +290,7 @@ impl eframe::App for IcamApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("⚙ Settings").clicked() {
-                        // handled below via separate window toggle
+                        self.show_settings = !self.show_settings;
                     }
                 });
             });
@@ -294,21 +387,12 @@ impl eframe::App for IcamApp {
 
             ui.add_space(8.0);
 
-            // ── Backend setting (also in launcher) ──
+            // ── Info ──
             ui.group(|ui| {
-                ui.heading("⚙ Backend");
-                ui.radio_value(&mut self.settings.backend_choice, common::BackendChoice::Auto,
-                    format!("Auto ({})", common::detect_backend().label()));
-                ui.radio_value(&mut self.settings.backend_choice, common::BackendChoice::Mf,
-                    "Media Foundation");
-                ui.radio_value(&mut self.settings.backend_choice, common::BackendChoice::Dshow,
-                    "DirectShow");
-                if ui.button("Apply & restart server").clicked() {
-                    self.settings.save();
-                    self.backend = self.settings.backend_choice.resolve();
-                    self.stop_server();
-                    self.start_server();
-                }
+                ui.heading("ℹ About");
+                ui.label(format!("Backend: {}", self.backend.label()));
+                ui.label(format!("Windows build: {}", common::windows_build()));
+                ui.label("Use ⚙ Settings (top right) to change options.");
             });
         });
 

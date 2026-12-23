@@ -18,9 +18,9 @@ pub const PHONE_PAGE: &str = r#"<!doctype html>
   html,body { height:100%; background:#000; color:#fff; font-family:system-ui,sans-serif;
               overflow:hidden; touch-action:manipulation; }
   #app { display:flex; flex-direction:column; height:100%; }
-  #preview { flex:1; position:relative; background:#111; overflow:hidden; }
-  #preview video { position:absolute; top:50%; left:50%; min-width:100%; min-height:100%;
-                   transform-origin:center; object-fit:cover; }
+  #preview { flex:1; position:relative; background:#111; overflow:hidden;
+             display:flex; align-items:center; justify-content:center; }
+  #preview video { width:100%; height:100%; object-fit:contain; background:#000; }
   #status { position:absolute; top:env(safe-area-inset-top,10px); left:0; right:0;
             text-align:center; padding:8px; background:rgba(0,0,0,.6); font-size:14px;
             pointer-events:none; z-index:5; }
@@ -91,6 +91,8 @@ let rotation = 0;          // 0, 90, 180, 270 (manual override)
 let autoRotate = true;     // follow device orientation
 let deviceOrientation = 0;
 let mirror = false;
+let camerasLoaded = false;
+let changingCamera = false;
 
 function setStatus(msg, isError=false) {
   statusEl.textContent = msg;
@@ -109,11 +111,15 @@ if (screen.orientation) screen.orientation.addEventListener('change', updateOrie
 updateOrientation();
 
 // ── Camera enumeration ──
+let enumerating = false;
 async function listCameras() {
+  if (enumerating) return;
+  enumerating = true;
   try {
     const devices = await navigator.mediaDevices.enumerateDevices();
     const cams = devices.filter(d => d.kind === 'videoinput');
     const sel = $('cameraList');
+    const prev = sel.value;
     sel.innerHTML = '';
     cams.forEach((c, i) => {
       const opt = document.createElement('option');
@@ -121,8 +127,11 @@ async function listCameras() {
       opt.textContent = c.label || ('Camera ' + (i+1));
       sel.appendChild(opt);
     });
+    // Restore previous selection if still present (prevents auto-switch glitches)
+    if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
     $('camSelect').style.display = cams.length > 1 ? 'flex' : 'none';
   } catch(e) { console.warn('cam list', e); }
+  finally { enumerating = false; }
 }
 
 // ── Start stream ──
@@ -155,7 +164,7 @@ async function start() {
     $('startStop').textContent = 'Stop';
     $('startStop').classList.replace('danger', 'primary');
     scheduleSends();
-    listCameras();
+    if (!camerasLoaded) { await listCameras(); camerasLoaded = true; }
   } catch(e) {
     setStatus('Camera error: ' + e.message, true);
     console.error(e);
@@ -205,6 +214,8 @@ function currentRotation() {
 }
 
 // ── Frame capture & send ──
+let sendingBusy = false;
+
 function scheduleSends() {
   if (!running) return;
   const fps = parseInt($('fps').value);
@@ -218,6 +229,9 @@ function scheduleSends() {
 
 function captureAndSend() {
   if (!video.videoWidth || !ws || ws.readyState !== 1) return;
+  // Backpressure: skip this frame if the previous one is still encoding/sending
+  if (sendingBusy) return;
+  sendingBusy = true;
 
   const rot = currentRotation();
   const swap = (rot === 90 || rot === 270);
@@ -231,13 +245,14 @@ function captureAndSend() {
   ctx.drawImage(video, -video.videoWidth / 2, -video.videoHeight / 2);
   ctx.restore();
 
-  // JPEG quality: higher = better. 0.8 is a good default for WiFi.
+  // JPEG quality: 0.8 is a good default for WiFi.
   canvas.toBlob(blob => {
+    sendingBusy = false;
     if (!blob || !ws || ws.readyState !== 1) return;
     blob.arrayBuffer().then(buf => {
       ws.send(buf);
       frameCount++;
-    });
+    }).catch(() => { sendingBusy = false; });
   }, 'image/jpeg', 0.8);
 }
 
@@ -246,9 +261,11 @@ setInterval(() => {
   const now = performance.now();
   const dt = (now - lastStatTime) / 1000;
   const fpsNow = frameCount / dt;
-  // Rough bandwidth: we don't know bytes easily here; show fps + resolution
-  const [w,h] = $('resolution').value.split('x');
-  $('stats').textContent = fpsNow.toFixed(1) + ' fps · ' + w + '×' + h +
+  const [rw,rh] = $('resolution').value.split('x');
+  const real = video.videoWidth ? video.videoWidth + '×' + video.videoHeight : '—';
+  const req = rw + '×' + rh;
+  $('stats').textContent = fpsNow.toFixed(1) + ' fps · capture ' + real +
+    (real !== req ? ' (req ' + req + ')' : '') +
     (autoRotate ? ' · auto-rotate' : ' · manual ' + rotation + '°');
   frameCount = 0;
   lastStatTime = now;
@@ -273,7 +290,18 @@ $('flipBtn').onclick = () => {
   }
 };
 
-$('cameraList').onchange = () => { stop(); setTimeout(start, 300); };
+// Rebuild camera list when devices change (e.g. after permission granted),
+// but never auto-switch the active camera.
+if (navigator.mediaDevices.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', () => { if (camerasLoaded) listCameras(); });
+}
+
+$('cameraList').onchange = () => {
+  if (changingCamera) return;
+  changingCamera = true;
+  stop();
+  setTimeout(() => { changingCamera = false; start(); }, 300);
+};
 $('resolution').onchange = () => { if (running) { stop(); setTimeout(start, 300); } };
 $('fps').onchange = () => { if (running) { stop(); setTimeout(start, 300); } };
 
